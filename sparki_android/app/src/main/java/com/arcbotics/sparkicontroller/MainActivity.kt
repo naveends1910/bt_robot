@@ -194,7 +194,7 @@ class MainActivity : Activity() {
         stateRight.addView(lastCommandLabel, margins(top = dp(3)))
         stateRow.addView(stateRight, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         stateCard.addView(stateRow)
-        missionStatusLabel = label("MISSION · IDLE · 0/$MISSION_CYCLES", 10f, C_MUTED, true)
+        missionStatusLabel = label("MISSION · IDLE · 0 SCANS", 10f, C_MUTED, true)
         stateCard.addView(missionStatusLabel, margins(top = dp(8)))
         page.addView(stateCard, margins(bottom = dp(12)))
 
@@ -422,8 +422,12 @@ class MainActivity : Activity() {
             connectionLabel.setTextColor(C_TEAL)
             modeLabel.text = mode
             modeLabel.setTextColor(when (mode) { "AUTO" -> C_BLUE; "MISSION" -> C_AMBER; else -> C_TEAL })
-            missionStatusLabel.text = "MISSION · $missionState · $missionCycles/$MISSION_CYCLES"
-            missionStatusLabel.setTextColor(if (missionState == "LINK_LOST" || missionState == "TIME_LIMIT") C_RED else C_MUTED)
+            missionStatusLabel.text = if (mode == "AUTO") {
+                "AUTO · $missionState"
+            } else {
+                "MISSION · $missionState · $missionCycles SCANS"
+            }
+            missionStatusLabel.setTextColor(if (missionState in setOf("LINK_LOST", "TIME_LIMIT", "NO_PATH")) C_RED else C_MUTED)
             edgeGuardLabel.text = "EDGE GUARD · ${edgeStatus.replace('_', ' ')}"
             edgeGuardLabel.setTextColor(when (edgeStatus) {
                 "ARMED" -> C_TEAL
@@ -523,7 +527,7 @@ class MainActivity : Activity() {
         selectedMode = "MANUAL"
         modeLabel.text = "MANUAL"
         modeLabel.setTextColor(C_TEAL)
-        missionStatusLabel.text = "MISSION · IDLE · 0/$MISSION_CYCLES"
+        missionStatusLabel.text = "MISSION · IDLE · 0 SCANS"
         missionStatusLabel.setTextColor(C_MUTED)
         lastCommandLabel.text = commandName
     }
@@ -802,7 +806,6 @@ class MainActivity : Activity() {
         private const val REQ_ENABLE_BT = 102
         private const val TELEMETRY_STALE_MS = 1800L
         private const val LINK_HEARTBEAT_MS = 200L
-        private const val MISSION_CYCLES = 8
         private const val PREFS_NAME = "sparki_controller"
         private const val PINNED_DEVICE_ADDRESS = "trusted_robot_address"
         private const val OBSTACLE_DISPLAY_CM = 18
