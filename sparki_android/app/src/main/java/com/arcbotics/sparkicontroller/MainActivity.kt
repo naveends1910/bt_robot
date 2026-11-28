@@ -534,16 +534,11 @@ class MainActivity : Activity() {
 
     private fun voicePulse(command: Char) {
         switchMode('M')
+        main.removeCallbacks(commandRepeat)
         heldCommand = command
         sendByte(command)
-        main.removeCallbacks(commandRepeat)
         main.postDelayed(commandRepeat, 100)
-        main.postDelayed({
-            main.removeCallbacks(commandRepeat)
-            heldCommand = null
-            if (connected) sendByte('S')
-            voiceLabel.text = "${commandName(command)} · short voice pulse complete"
-        }, VOICE_PULSE_MS)
+        voiceLabel.text = "${commandName(command)} active · say another direction or STOP"
     }
 
     private fun updateConnectionUi(ok: Boolean, message: String) {
@@ -713,7 +708,6 @@ class MainActivity : Activity() {
         private const val REQ_AUDIO_PERMISSION = 101
         private const val REQ_ENABLE_BT = 102
         private const val TELEMETRY_STALE_MS = 1800L
-        private const val VOICE_PULSE_MS = 750L
         private const val OBSTACLE_DISPLAY_CM = 18
         private const val IR_THRESHOLD = 500
         private const val C_BG = 0xFF0B1118.toInt()
