@@ -57,11 +57,20 @@ class MainActivity : Activity() {
             }
         }
     }
+    private val linkHeartbeat = object : Runnable {
+        override fun run() {
+            if (connected) {
+                sendByte('H')
+                main.postDelayed(this, LINK_HEARTBEAT_MS)
+            }
+        }
+    }
 
     private var adapter: BluetoothAdapter? = null
     @Volatile private var socket: BluetoothSocket? = null
     @Volatile private var connected = false
     @Volatile private var selectedMode = "MANUAL"
+    @Volatile private var currentEdgeStatus = "UNCALIBRATED"
     @Volatile private var heldCommand: Char? = null
     @Volatile private var lastTelemetryAt = 0L
     private var recognizer: SpeechRecognizer? = null
@@ -82,6 +91,8 @@ class MainActivity : Activity() {
     private lateinit var distanceState: TextView
     private lateinit var lastCommandLabel: TextView
     private lateinit var modeLabel: TextView
+    private lateinit var missionStatusLabel: TextView
+    private lateinit var edgeGuardLabel: TextView
     private lateinit var voiceLabel: TextView
     private lateinit var graph: DistanceGraphView
     private lateinit var irBars: List<SensorBar>
@@ -120,6 +131,19 @@ class MainActivity : Activity() {
         }
         titleRow.addView(brand, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         connectButton = button("CONNECT", C_TEAL, C_BG).apply { setOnClickListener { onConnectPressed() } }
+        connectButton.setOnLongClickListener {
+            if (!connected) {
+                AlertDialog.Builder(this)
+                    .setTitle("Choose a different robot?")
+                    .setMessage("This app pins the first securely connected ArcBotics device. Forget that saved address and select a new paired robot?")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Choose robot") { _, _ ->
+                        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().remove(PINNED_DEVICE_ADDRESS).apply()
+                        showPairedDevices()
+                    }.show()
+            }
+            true
+        }
         titleRow.addView(connectButton, LinearLayout.LayoutParams(dp(120), dp(46)))
         page.addView(titleRow)
 
@@ -157,18 +181,40 @@ class MainActivity : Activity() {
         irBars = bars
         page.addView(sensorCard, margins(bottom = dp(12)))
 
-        val stateCard = card().apply { orientation = LinearLayout.HORIZONTAL }
+        val stateCard = card()
+        val stateRow = row()
         val stateLeft = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         stateLeft.addView(label("MODE", 10f, C_MUTED, true))
         modeLabel = label("MANUAL", 17f, C_TEAL, true)
         stateLeft.addView(modeLabel, margins(top = dp(3)))
-        stateCard.addView(stateLeft, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        stateRow.addView(stateLeft, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val stateRight = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.END }
         stateRight.addView(label("LAST COMMAND", 10f, C_MUTED, true))
         lastCommandLabel = label("—", 17f, C_WHITE, true).apply { gravity = Gravity.END }
         stateRight.addView(lastCommandLabel, margins(top = dp(3)))
-        stateCard.addView(stateRight, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        stateRow.addView(stateRight, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        stateCard.addView(stateRow)
+        missionStatusLabel = label("MISSION · IDLE · 0/$MISSION_CYCLES", 10f, C_MUTED, true)
+        stateCard.addView(missionStatusLabel, margins(top = dp(8)))
         page.addView(stateCard, margins(bottom = dp(12)))
+
+        val calibrate = button("CALIBRATE FLOOR", C_PANEL_2, C_WHITE).apply {
+            setOnClickListener {
+                if (!connected) { toast("Connect to Sparki before calibrating."); return@setOnClickListener }
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Calibrate edge guard")
+                    .setMessage("Place Sparki fully on the safe floor, away from table edges, and keep it still. Calibration reads the floor reflectance under both edge sensors.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Calibrate") { _, _ ->
+                        sendByte('C')
+                        edgeGuardLabel.text = "EDGE GUARD · CALIBRATING"
+                        edgeGuardLabel.setTextColor(C_AMBER)
+                    }.show()
+            }
+        }
+        page.addView(calibrate, margins(bottom = dp(5)))
+        edgeGuardLabel = label("EDGE GUARD · UNCALIBRATED", 11f, C_AMBER, true)
+        page.addView(edgeGuardLabel, margins(bottom = dp(12)))
 
         page.addView(label("DRIVE", 12f, C_MUTED, true).apply { letterSpacing = 0.1f }, margins(bottom = dp(7)))
         val pad = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
@@ -196,10 +242,12 @@ class MainActivity : Activity() {
         val modeRow = row()
         val manual = button("MANUAL", C_TEAL_DARK, C_WHITE).apply { setOnClickListener { switchMode('M') } }
         val auto = button("AUTO AVOID", C_PANEL_2, C_WHITE).apply { setOnClickListener { switchMode('A') } }
-        modeRow.addView(manual, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(6) })
-        modeRow.addView(auto, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginStart = dp(6) })
+        val mission = button("SCAN MISSION", C_BLUE, C_BG).apply { setOnClickListener { switchMode('X') } }
+        modeRow.addView(manual, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(4) })
+        modeRow.addView(auto, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginStart = dp(4); marginEnd = dp(4) })
+        modeRow.addView(mission, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginStart = dp(4) })
         page.addView(modeRow, margins(bottom = dp(12)))
-        modeButtons = listOf(manual, auto)
+        modeButtons = listOf(manual, auto, mission)
 
         val voiceCard = card()
         val voiceRow = row()
@@ -211,7 +259,7 @@ class MainActivity : Activity() {
         val mic = button("MIC", C_TEAL, C_BG).apply { setOnClickListener { beginVoice() } }
         voiceRow.addView(mic, LinearLayout.LayoutParams(dp(84), dp(48)))
         voiceCard.addView(voiceRow)
-        voiceCard.addView(label("Voice directions run a short pulse; say STOP to halt.", 11f, C_MUTED, false), margins(top = dp(10)))
+        voiceCard.addView(label("Directions latch until another command. Say STOP to halt.", 11f, C_MUTED, false), margins(top = dp(10)))
         page.addView(voiceCard, margins(bottom = dp(12)))
 
         page.addView(label("LINK: CLASSIC BLUETOOTH SERIAL  ·  SPARKI TELEMETRY 5 HZ", 9f, C_MUTED, true).apply {
@@ -268,9 +316,9 @@ class MainActivity : Activity() {
             startActivityForResult(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), REQ_ENABLE_BT)
             return
         }
-        val paired = try { bt.bondedDevices.toList().sortedBy { it.name ?: it.address } }
+        val allPaired = try { bt.bondedDevices.toList().sortedBy { it.name ?: it.address } }
         catch (_: SecurityException) { emptyList() }
-        if (paired.isEmpty()) {
+        if (allPaired.isEmpty()) {
             AlertDialog.Builder(this)
                 .setTitle("Pair Sparki first")
                 .setMessage("Open Bluetooth settings, pair the ArcBotics module (PIN 0000 if requested), then return here.")
@@ -278,8 +326,23 @@ class MainActivity : Activity() {
                 .setNegativeButton("Cancel", null).show()
             return
         }
+        val preferences = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val pinnedAddress = preferences.getString(PINNED_DEVICE_ADDRESS, null)
+        val paired = if (pinnedAddress != null) {
+            allPaired.filter { it.address == pinnedAddress }
+        } else {
+            allPaired.filter { it.name?.contains("ArcBotics", ignoreCase = true) == true }
+        }
+        if (paired.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("Trusted Sparki not found")
+                .setMessage("Pair a device named ArcBotics. If the saved robot was replaced, long-press Connect to forget its pinned Bluetooth address.")
+                .setPositiveButton("Bluetooth settings") { _, _ -> startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)) }
+                .setNegativeButton("Cancel", null).show()
+            return
+        }
         val names = paired.map { "${it.name ?: "Bluetooth device"}  ·  ${it.address}" }.toTypedArray()
-        AlertDialog.Builder(this).setTitle("Choose paired robot")
+        AlertDialog.Builder(this).setTitle("Choose paired robot (secure link)")
             .setItems(names) { _, which -> connectTo(paired[which]) }
             .setNegativeButton("Cancel", null).show()
     }
@@ -292,7 +355,7 @@ class MainActivity : Activity() {
         connectButton.isEnabled = false
         Thread({
             try {
-                val candidate = device.createInsecureRfcommSocketToServiceRecord(SPP_UUID)
+                val candidate = device.createRfcommSocketToServiceRecord(SPP_UUID)
                 socket = candidate
                 candidate.connect()
                 // A new app session starts stopped in manual mode, even if the robot
@@ -302,10 +365,14 @@ class MainActivity : Activity() {
                     candidate.outputStream.flush()
                 }
                 connected = true
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                    .putString(PINNED_DEVICE_ADDRESS, device.address).apply()
                 main.post {
                     selectedMode = "MANUAL"
                     updateConnectionUi(true, "CONNECTED · ${device.name ?: "SPARKI"}")
                     lastCommandLabel.text = "READY"
+                    main.removeCallbacks(linkHeartbeat)
+                    main.post(linkHeartbeat)
                     toast("Connected to ${device.name ?: "Sparki"}")
                 }
                 readLoop(candidate)
@@ -339,18 +406,30 @@ class MainActivity : Activity() {
 
     private fun parseTelemetry(record: String) {
         val fields = record.split(',').map { it.trim() }
-        if (fields.size != 8 || fields[0] != "T") return
+        if (fields.size !in setOf(8, 10, 11) || fields[0] != "T") return
         val range = fields[1].toIntOrNull() ?: return
         val raw = fields.subList(2, 7).map { it.toIntOrNull() ?: return }
         val mode = fields[7].uppercase(Locale.US)
-        if (mode != "AUTO" && mode != "MANUAL") return
+        if (mode !in setOf("AUTO", "MANUAL", "MISSION")) return
+        val missionState = fields.getOrNull(8) ?: "IDLE"
+        val missionCycles = fields.getOrNull(9)?.toIntOrNull() ?: 0
+        val edgeStatus = fields.getOrNull(10) ?: "UNCALIBRATED"
+        currentEdgeStatus = edgeStatus
         lastTelemetryAt = System.currentTimeMillis()
         selectedMode = mode
         main.post {
             connectionLabel.text = "CONNECTED · LIVE"
             connectionLabel.setTextColor(C_TEAL)
             modeLabel.text = mode
-            modeLabel.setTextColor(if (mode == "AUTO") C_BLUE else C_TEAL)
+            modeLabel.setTextColor(when (mode) { "AUTO" -> C_BLUE; "MISSION" -> C_AMBER; else -> C_TEAL })
+            missionStatusLabel.text = "MISSION · $missionState · $missionCycles/$MISSION_CYCLES"
+            missionStatusLabel.setTextColor(if (missionState == "LINK_LOST" || missionState == "TIME_LIMIT") C_RED else C_MUTED)
+            edgeGuardLabel.text = "EDGE GUARD · ${edgeStatus.replace('_', ' ')}"
+            edgeGuardLabel.setTextColor(when (edgeStatus) {
+                "ARMED" -> C_TEAL
+                "EDGE_STOP", "CAL_FAILED" -> C_RED
+                else -> C_AMBER
+            })
             if (range < 0) {
                 distanceValue.text = "—"
                 distanceState.text = "NO ECHO"
@@ -367,7 +446,9 @@ class MainActivity : Activity() {
             raw.forEachIndexed { index, value -> irBars[index].setValue(value) }
             val controlsAllowed = connected && mode == "MANUAL"
             driveButtons.forEach { it.isEnabled = controlsAllowed }
-            modeButtons.forEach { it.isEnabled = connected }
+            val edgeSafe = edgeStatus == "ARMED"
+            modeButtons[0].isEnabled = connected
+            modeButtons.drop(1).forEach { it.isEnabled = connected && edgeSafe }
         }
     }
 
@@ -379,7 +460,7 @@ class MainActivity : Activity() {
                 current.outputStream.write(command.code)
                 current.outputStream.flush()
             }
-            main.post { lastCommandLabel.text = commandName(command) }
+            if (command != 'H') main.post { lastCommandLabel.text = commandName(command) }
         } catch (_: Exception) {
             main.post { closeConnection("LINK LOST") }
         }
@@ -424,11 +505,15 @@ class MainActivity : Activity() {
     }
 
     private fun switchMode(command: Char) {
+        if ((command == 'A' || command == 'X') && currentEdgeStatus != "ARMED") {
+            toast("Calibrate the edge guard on safe floor first.")
+            return
+        }
         endDrive()
         sendByte(command)
-        selectedMode = if (command == 'A') "AUTO" else "MANUAL"
+        selectedMode = when (command) { 'A' -> "AUTO"; 'X' -> "MISSION"; else -> "MANUAL" }
         modeLabel.text = selectedMode
-        modeLabel.setTextColor(if (selectedMode == "AUTO") C_BLUE else C_TEAL)
+        modeLabel.setTextColor(when (selectedMode) { "AUTO" -> C_BLUE; "MISSION" -> C_AMBER; else -> C_TEAL })
         driveButtons.forEach { it.isEnabled = connected && selectedMode == "MANUAL" }
     }
 
@@ -438,6 +523,8 @@ class MainActivity : Activity() {
         selectedMode = "MANUAL"
         modeLabel.text = "MANUAL"
         modeLabel.setTextColor(C_TEAL)
+        missionStatusLabel.text = "MISSION · IDLE · 0/$MISSION_CYCLES"
+        missionStatusLabel.setTextColor(C_MUTED)
         lastCommandLabel.text = commandName
     }
 
@@ -522,6 +609,7 @@ class MainActivity : Activity() {
         val text = phrase.lowercase(Locale.ROOT)
         when {
             listOf("stop", "halt", "freeze").any { text.contains(it) } -> stopAndManual("VOICE STOP")
+            listOf("mission", "scan", "survey").any { text.contains(it) } -> switchMode('X')
             listOf("auto", "avoid", "explore").any { text.contains(it) } -> switchMode('A')
             listOf("manual", "control").any { text.contains(it) } -> switchMode('M')
             listOf("forward", "ahead").any { text.contains(it) } -> voicePulse('F')
@@ -548,11 +636,13 @@ class MainActivity : Activity() {
         connectionLabel.text = message
         connectionLabel.setTextColor(if (ok) C_TEAL else C_AMBER)
         driveButtons.forEach { it.isEnabled = ok && selectedMode == "MANUAL" }
-        modeButtons.forEach { it.isEnabled = ok }
+        modeButtons[0].isEnabled = ok
+        modeButtons.drop(1).forEach { it.isEnabled = ok && currentEdgeStatus == "ARMED" }
     }
 
     private fun closeConnection(message: String) {
         main.removeCallbacks(commandRepeat)
+        main.removeCallbacks(linkHeartbeat)
         heldCommand = null
         connected = false
         closeSocketOnly()
@@ -560,6 +650,7 @@ class MainActivity : Activity() {
     }
 
     private fun closeSocketOnly() {
+        main.removeCallbacks(linkHeartbeat)
         connected = false
         try { socket?.close() } catch (_: Exception) { }
         socket = null
@@ -574,6 +665,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         main.removeCallbacks(uiTick)
         main.removeCallbacks(commandRepeat)
+        main.removeCallbacks(linkHeartbeat)
         main.removeCallbacks(voiceWatchdog)
         heldCommand = null
         try { recognizer?.cancel(); recognizer?.destroy() } catch (_: Exception) { }
@@ -633,7 +725,8 @@ class MainActivity : Activity() {
         setColor((color and 0x00FFFFFF) or ((alpha * 255).toInt() shl 24)); cornerRadius = dp(20).toFloat()
     }
     private fun commandName(command: Char): String = when (command) {
-        'F' -> "FORWARD"; 'B' -> "BACK"; 'L' -> "LEFT"; 'R' -> "RIGHT"; 'S' -> "STOP"; 'A' -> "AUTO"; 'M' -> "MANUAL"; else -> command.toString()
+        'F' -> "FORWARD"; 'B' -> "BACK"; 'L' -> "LEFT"; 'R' -> "RIGHT";
+        'S' -> "STOP"; 'A' -> "AUTO"; 'M' -> "MANUAL"; 'X' -> "SCAN MISSION"; else -> command.toString()
     }
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
 
@@ -708,6 +801,10 @@ class MainActivity : Activity() {
         private const val REQ_AUDIO_PERMISSION = 101
         private const val REQ_ENABLE_BT = 102
         private const val TELEMETRY_STALE_MS = 1800L
+        private const val LINK_HEARTBEAT_MS = 200L
+        private const val MISSION_CYCLES = 8
+        private const val PREFS_NAME = "sparki_controller"
+        private const val PINNED_DEVICE_ADDRESS = "trusted_robot_address"
         private const val OBSTACLE_DISPLAY_CM = 18
         private const val IR_THRESHOLD = 500
         private const val C_BG = 0xFF0B1118.toInt()
