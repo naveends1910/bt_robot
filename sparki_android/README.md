@@ -26,7 +26,7 @@ The project uses only Android platform UI and APIs; it has no external UI librar
 
 - Hold an arrow to move. The app sends the direction every 100 ms and sends `S` on release, app pause, or Stop.
 - `MANUAL` sends `M`; `AUTO AVOID` sends `A`. Arrows are disabled in Auto because the firmware ignores manual directions in that mode. The Stop button sends `S` and returns to Manual.
-- Voice accepts English phrases containing `forward`/`ahead`, `back`/`reverse`, `left`, `right`, `stop`/`halt`, `auto`/`avoid`/`explore`, or `manual`/`control`. Direction phrases produce a 750 ms pulse followed by `S`; voice does not latch a continuous drive command. Say “stop” to stop auto mode.
+- Voice accepts English phrases containing `forward`/`ahead`, `back`/`reverse`, `left`, `right`, `stop`/`halt`, `auto`/`avoid`/`explore`, or `manual`/`control`. Direction phrases produce a 750 ms pulse followed by `S`; voice does not latch a continuous drive command. Say “stop” to stop auto mode. The voice panel reports whether the phone mic detected sound and displays a specific speech-service error if recognition fails.
 - The top card shows live distance and recent range history. `— / NO ECHO` corresponds to firmware distance `-1`. The five IR meters show raw readings from 0 to 1015; amber indicates above 500 for visibility only. Calibrate the IR sensors for the floor before using them for robot decisions.
 
 ## Firmware contract

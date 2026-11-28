@@ -65,6 +65,16 @@ class MainActivity : Activity() {
     @Volatile private var heldCommand: Char? = null
     @Volatile private var lastTelemetryAt = 0L
     private var recognizer: SpeechRecognizer? = null
+    private var voiceWatchdogExpired = false
+    private var micActivityReported = false
+    private val voiceWatchdog = object : Runnable {
+        override fun run() {
+            if (voiceWatchdogExpired) return
+            voiceWatchdogExpired = true
+            try { recognizer?.cancel() } catch (_: Exception) { }
+            voiceLabel.text = "No speech detected. Check phone mic permission and try again."
+        }
+    }
 
     private lateinit var connectionLabel: TextView
     private lateinit var connectButton: Button
@@ -445,16 +455,39 @@ class MainActivity : Activity() {
             voiceLabel.text = "Speech recognition is unavailable on this phone"
             return
         }
+        main.removeCallbacks(voiceWatchdog)
+        voiceWatchdogExpired = false
+        micActivityReported = false
         recognizer?.destroy()
         recognizer = SpeechRecognizer.createSpeechRecognizer(this).also { sr ->
             sr.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) { voiceLabel.text = "Listening… say forward, back, left, right, stop, auto or manual" }
-                override fun onBeginningOfSpeech() { voiceLabel.text = "Listening…" }
-                override fun onRmsChanged(rmsdB: Float) = Unit
+                override fun onReadyForSpeech(params: Bundle?) {
+                    voiceLabel.text = "Phone mic is listening. Say a command now."
+                    main.postDelayed(voiceWatchdog, 8_000)
+                }
+                override fun onBeginningOfSpeech() {
+                    main.removeCallbacks(voiceWatchdog)
+                    main.postDelayed(voiceWatchdog, 15_000)
+                    voiceLabel.text = "Speech detected… finish the command."
+                }
+                override fun onRmsChanged(rmsdB: Float) {
+                    if (!micActivityReported && rmsdB > -12f) {
+                        micActivityReported = true
+                        voiceLabel.text = "Phone mic detected sound… finish the command."
+                    }
+                }
                 override fun onBufferReceived(buffer: ByteArray?) = Unit
-                override fun onEndOfSpeech() { voiceLabel.text = "Recognizing…" }
-                override fun onError(error: Int) { voiceLabel.text = "Didn't catch that. Tap MIC and try again." }
+                override fun onEndOfSpeech() {
+                    voiceLabel.text = "Recognizing…"
+                    main.postDelayed(voiceWatchdog, 10_000)
+                }
+                override fun onError(error: Int) {
+                    main.removeCallbacks(voiceWatchdog)
+                    if (voiceWatchdogExpired) return
+                    voiceLabel.text = speechErrorMessage(error)
+                }
                 override fun onResults(results: Bundle?) {
+                    main.removeCallbacks(voiceWatchdog)
                     val phrase = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
                     voiceLabel.text = if (phrase.isBlank()) "No phrase recognized" else "Heard: $phrase"
                     executeVoice(phrase)
@@ -465,12 +498,24 @@ class MainActivity : Activity() {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.US.toLanguageTag())
-                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 putExtra(RecognizerIntent.EXTRA_PROMPT, "Say a Sparki command")
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             }
             sr.startListening(intent)
         }
+    }
+
+    private fun speechErrorMessage(error: Int): String = when (error) {
+        SpeechRecognizer.ERROR_AUDIO -> "Phone microphone capture failed. Check microphone access."
+        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission is blocked. Allow it in Android Settings."
+        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED -> "English (US) is not supported by the selected speech service."
+        SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "English speech data is unavailable. Download it or select another recognition service."
+        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Speech service network error. Check internet and try again."
+        SpeechRecognizer.ERROR_NO_MATCH -> "No command recognized. Speak clearly near the phone mic."
+        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech service is busy. Wait a moment and try again."
+        SpeechRecognizer.ERROR_SERVER, SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> "Speech service failed. Check its setup and try again."
+        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected. Check phone mic permission and try again."
+        else -> "Speech recognition failed (code $error). Check phone mic and speech service."
     }
 
     private fun executeVoice(phrase: String) {
@@ -534,6 +579,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         main.removeCallbacks(uiTick)
         main.removeCallbacks(commandRepeat)
+        main.removeCallbacks(voiceWatchdog)
         heldCommand = null
         try { recognizer?.cancel(); recognizer?.destroy() } catch (_: Exception) { }
         recognizer = null
